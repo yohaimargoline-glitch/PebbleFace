@@ -6,13 +6,9 @@
 
 #include <pebble.h>
 #include <string.h>
-#include "zmanim.h"
+#include "common.h"
 #include "zl.h"       // calcul des zmanim en entiers (Q16), meme moteur sur toutes les plateformes
-#include "hebcal.h"
-#include "hebtext.h"
-#include "parasha.h"
-#include "hebglyph.h"
-#include "lmath.h"   // lune : petites fonctions maison, sans la bibliotheque math (gain de memoire)
+#include "hebrew.h"
 
 // ---------- Cles de stockage persistant ----------
 #define PK_HAVE_LOC 1
@@ -25,7 +21,6 @@
 #define PK_WCODE    9
 #define PK_WTIME    10
 #define PK_ZTZ      22   // decalage de la ville choisie (minutes)
-#define NO_ZONE (-1000)           // pas de ville choisie : heure de la montre
 static int s_ztz = NO_ZONE;       // decalage de la ville choisie (minutes), envoye par le telephone : toute l'heure suit la ville
 static bool s_ztzset = false;
 static int eff_off(time_t now);
@@ -61,7 +56,7 @@ static bool s_w2 = false;   // page 2 : les caracteres habituellement bleus sont
 
 // ---------- Etat ----------
 typedef struct {
-  int zid;       // Z_ALOT, Z_NETZ... (voir hebtext.h)
+  int zid;       // Z_ALOT, Z_NETZ... (voir common.h)
   int mins;      // minutes depuis minuit
   GColor color;
 } Ev;
@@ -359,12 +354,6 @@ static void text_l(GContext *ctx, const char *logical, const char *gothic_key, G
   else x = r.origin.x + (r.size.w - w) / 2;
   graphics_context_set_fill_color(ctx, c);
   hf_draw(ctx, hf, vis, x, r.origin.y + (r.size.h - hf->h) / 2 + HF_DY, r.origin.x + r.size.w);
-}
-
-// Phase de la lune (0..1, 0 = nouvelle lune) ; declaree dans zmanim.h.
-double moon_phase(double jd) {
-  const double syn = 29.530588853;
-  return l_fmod_pos(jd - 2451550.1, syn) / syn;
 }
 
 static void draw_moon(GContext *ctx, int cx, int cy, int r, double phase) {

@@ -11,10 +11,8 @@
 #include <pebble.h>
 #ifdef PBL_PLATFORM_APLITE
 #include <string.h>
-#include "zmanim.h"
-#include "hebcal.h"
-#include "hebtext.h"
-#include "hebglyph.h"
+#include "common.h"
+#include "hebrew.h"
 #include "zl.h"       // calcul des zmanim en entiers (Q16)
 
 // ---------- OPTIONS : mettre 0 pour retirer une fonction et gagner de la place ----------
@@ -72,7 +70,6 @@ static int s_fclock = 0, s_flz = 0, s_fdate = 0;
 static int s_ftemp = 0;   // temperature : 0 = suivre la montre, 1 = C, 2 = F
 #endif
 static int s_tz = 0;              // decalage horaire donne par le telephone (minutes)
-#define NO_ZONE (-1000)           // pas de ville choisie : heure de la montre
 static int s_ztz = NO_ZONE;       // decalage de la ville choisie (minutes), envoye par le telephone : toute l'heure suit la ville
 static bool s_ztzset = false;
 static int eff_off(time_t now);
