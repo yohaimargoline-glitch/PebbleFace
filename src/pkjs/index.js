@@ -94,6 +94,10 @@ function fetchWeather(force) {
         wx.FC = [];
         for (var i = 0; i < 7; i++) wx.FC.push(d.weathercode[i] | 0, Math.round(d.temperature_2m_max[i]) + 50, Math.round(d.temperature_2m_min[i]) + 50);
       }
+      var srcLabel = (localStorage.getItem('mode') !== 'gps' && weatherPluginSource()) ? 'Open-Meteo (ville manuelle)' : 'Open-Meteo';
+      try { localStorage.setItem('wx_src', srcLabel); } catch (err) {}
+      console.log('[WX] Source:', srcLabel);
+
       try { localStorage.setItem('wxv', JSON.stringify([wx, Date.now()])); } catch (err) {}
       sendToWatch(wx);
     } catch (e) {}
@@ -128,7 +132,8 @@ function weatherPluginSource() {
           return item === 'location' || (item && (item.name === 'location' || item.item === 'location'));
         });
         if (!servesLocation) continue;
-        return { properties: source.properties || {} };
+        return { properties: source.properties || {}, name: plugin.name || plugin.title || plugin.id || 'Pebble' };
+        
       }
     }
   } catch (err) {}
@@ -327,6 +332,9 @@ function requestWeather(force) {
     clearTimeout(timeout);
     unsubscribe();
     stamp('wxt');
+    var pLabel = 'Plugin Pebble (' + source.name + ')';
+try { localStorage.setItem('wx_src', pLabel); } catch (err) {}
+console.log('[WX] Source:', pLabel);
     try { localStorage.setItem('wxv', JSON.stringify([weather, Date.now()])); } catch (err) {}
     sendToWatch(weather);
   }
@@ -735,7 +743,9 @@ function configHtml() {
     o_tzeit: localStorage.getItem('o_tzeit') || '0',
     o_base: localStorage.getItem('o_base') || '0',
     o_lehumra: localStorage.getItem('o_lehumra') || '0',
-    o_round: localStorage.getItem('o_round') || '0'
+    o_round: localStorage.getItem('o_round') || '0',
+    o_round: localStorage.getItem('o_round') || '0',
+    wx_src: localStorage.getItem('wx_src') || 'Open-Meteo'
   };
   return '<!doctype html><html><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
@@ -744,7 +754,7 @@ function configHtml() {
     'h1{font-size:20px;margin:0 0 14px;color:#ffb000}label{display:block;margin:14px 0 4px;font-size:13px;color:#9fb4e8}' +
     'select,input{width:100%;box-sizing:border-box;font-size:16px;padding:10px;border-radius:8px;border:0;background:#1b2a55;color:#fff}' +
     'button{margin-top:22px;width:100%;font-size:17px;font-weight:700;padding:13px;border:0;border-radius:10px;background:#ffb000;color:#000}' +
-    'small{color:#7f93c9}</style></head><body><div id="app"></div>' +
+    'small{color:#7f93c9}</style></head><body><div style="font-size:12px;opacity:0.75;margin-bottom:8px;">Source m\u00e9t\u00e9o : ' + cur.wx_src + '</div><div id="app"></div>' +
     '<script>(' + pageMain.toString() + ')(' + JSON.stringify(cur) + ',' + JSON.stringify(CITIES) + ',' +
     JSON.stringify(STR) + ',' + JSON.stringify(plat) + ',' + JSON.stringify(LITE_OPTS) + ');</script></body></html>';
 }
