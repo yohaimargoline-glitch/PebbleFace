@@ -1,6 +1,59 @@
 #include <pebble.h>
 #include "zl.h"
-#include "zlc.h"
+
+/* constantes entieres (generees) : Q16 = degres/minutes x 65536 ; Q28 = radians x 2^28 ; Q30 = siecles x 2^30 */
+#define ZC_L0_0 (18380650LL)
+#define ZC_L0_1 (2359346452LL)
+#define ZC_L0_2 (20LL)
+#define ZC_M0 (23431028LL)
+#define ZC_M1 (2359233760LL)
+#define ZC_M2 (10LL)
+#define ZC_E0_30 (17940759LL)
+#define ZC_E1_30 (45137LL)
+#define ZC_E2_30 (136LL)
+#define ZC_A1_0 (125475LL)
+#define ZC_A1_1 (316LL)
+#define ZC_A1_2 (1LL)
+#define ZC_A2_0 (1310LL)
+#define ZC_A2_1 (7LL)
+#define ZC_A3 (19LL)
+#define ZC_OM0 (8194621LL)
+#define ZC_OM1 (126755537LL)
+#define ZC_LAM0 (373LL)
+#define ZC_LAM1 (313LL)
+#define ZC_EPS_A (1405616LL)
+#define ZC_EPS_B (3068068LL)
+#define ZC_EPS_C (39LL)
+#define ZC_EPS_D (119LL)
+#define ZC_EPS_Y (168LL)
+#define ZC_EPS23 (1507328LL)
+#define ZC_EPS26 (1703936LL)
+#define ZC_DEG2RAD28 (4685083LL)
+#define ZC_RAD2DEG16 (3754936LL)
+#define ZC_K4 (15019745LL)
+#define ZC_PI28 (843314857LL)
+#define ZC_HALFPI28 (421657428LL)
+#define ZC_TWOPI28 (1686629713LL)
+#define ZC_SQRT3_28 (464943848LL)
+#define ZC_TAN15_28 (71927064LL)
+#define ZC_SIN_C3 (44739243LL)
+#define ZC_SIN_C5 (2236962LL)
+#define ZC_SIN_C7 (53261LL)
+#define ZC_SIN_C9 (740LL)
+#define ZC_SIN_C11 (7LL)
+#define ZC_AT_K3 (-89478485LL)
+#define ZC_AT_K5 (53687091LL)
+#define ZC_AT_K7 (-38347922LL)
+#define ZC_AT_K9 (29826162LL)
+#define ZC_AT_K11 (-24403223LL)
+#define ZC_AT_K13 (20648881LL)
+#define ZC_AT_K15 (-17895697LL)
+#define ZC_ALOT_ZMAN (78643LL)
+#define ZC_TZEIT_ZMAN (14746LL)
+#define ZC_MISH_ZMAN (72090LL)
+#define ZC_ALT_ZEN (5952831LL)
+#define ZC_ALT_ZEN4 (6953370LL)
+#define ZC_TZEIT_ZEN (6455296LL)
 
 typedef int64_t i64;
 typedef uint64_t u64;
@@ -206,3 +259,9 @@ void zl_compute(int year, int month, int day, int32_t lat16, int32_t lon16, int3
   z->plag = (int32_t)(base_plag - sha - sha / 4);
 }
 
+#ifndef PBL_PLATFORM_APLITE
+double moon_phase(double jd) {
+  const double syn = 29.530588853;
+  return l_fmod_pos(jd - 2451550.1, syn) / syn;
+}
+#endif
