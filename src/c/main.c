@@ -1677,7 +1677,7 @@ static void dv_mid(GContext *ctx, int x, int y, int w) {
     int gx = x + 4, gw = w - 8;
     if (rd) {   // rondes : la barre finit exactement comme l'heure du lever (x = 12, chiffres 8 x 9)
       gx = x + 1;
-      gw = (DX(12) + dv_numw("00:00", 8, 9, 2) - DX(gx)) * 144 / dvw;
+      gw = w - 2;
     }
     dv_gauge(ctx, gx, rd ? y + 24 : y + 22, gw, slp * 100 / gm, slp >= gm ? C_GOLD : C_LBL, false);
   } else {
@@ -1972,7 +1972,7 @@ static void __attribute__((noinline)) draw_page_data(GContext *ctx) {
   if (!rnd) dv_rect(ctx, 0, 14, 144, 2, s_g.band);   // couleur du jour (Chabbat, jeune, fete...) ; supprime sur les rondes
 
   // ---- bande 1 (y 16..42) : lever / coucher | pas + sommeil | prochaine fete
-  if (rnd) { dv_mid(ctx, 8, 16, 40); dv_fest(ctx, 93, 16, 41); }   // rondes : pas + sommeil a gauche, l'heure monte au centre, plus de trait de separation
+  if (rnd) { dv_mid(ctx, 9, 15, 32); dv_fest(ctx, 97, 16, 41); } // rondes : pas + sommeil a gauche, l'heure monte
   else     { dv_sun(ctx, 1, 13, 8, 9, 19, 30, wide_hour); dv_mid(ctx, 52, 16, 38); dv_fest(ctx, 90, 16, 54); dv_rect(ctx, 0, 42, 144, 1, C_RULE); }
 
   const bool wok = s_wcode >= 0 && (int)s_g.now - s_wtime < 3 * 3600;
