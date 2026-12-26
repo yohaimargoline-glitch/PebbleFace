@@ -983,10 +983,11 @@ static void __attribute__((noinline)) sec_date_hebraique(GContext *ctx) {
     // Dans le cercle, la ligne n'a que ~110 pixels en haut : si le texte est trop large
     // (mois long, annee, anglais), on retire l'annee.
     if (str_width(buf, hef, fb) > W * 108 / 144) {
-      static char gd[16];
+      static char gd[16], gy[8];
       if (s_he) {
         heb_gematria(hd.day, gd, sizeof gd);
-        snprintf(buf, sizeof buf, "%s %s", gd, heb_month_text(hd.year, hd.month, true));
+        heb_gematria(hd.year % 10, gy, sizeof gy);   // repli : juste le chiffre des unites de l'annee (ex. ז), pas l'annee en entier
+        snprintf(buf, sizeof buf, "%s %s %s", gd, heb_month_text(hd.year, hd.month, true), gy);
       } else {
         snprintf(buf, sizeof buf, "%d %s", hd.day, heb_month_name(hd.year, hd.month));
       }
@@ -1622,20 +1623,23 @@ static void dv_hdate(GContext *ctx, int x, int y, int w, GColor c) {
 }
 
 // lever (fleche vers le haut) et coucher (fleche vers le bas) : demi-soleil 10 x 8 et heure, sur deux lignes
-static void dv_sun(GContext *ctx, int ix, int tx, int dw, int dh, int y1, int y2) {
+// wide : true si le premier chiffre de l'heure (ecran data) remplit toute sa cellule (tout sauf "1") et
+// risque de chevaucher ces horaires ; dans ce cas on efface le petit logo lever/coucher et on decale
+// l'heure a sa place pour gagner de la marge, plutot que de deplacer en permanence toute la bande.
+static void dv_sun(GContext *ctx, int ix, int tx, int dw, int dh, int y1, int y2, bool wide) {
   const ZmLite *z = s_g.z;
   static const char *const UP[8] = {"...XXXX...", "..XX..XX..", ".XX....XX.", "XXXX..XXXX", "XXXX..XXXX", "XXXXXXXXXX", "..........", "XXXXXXXXXX"};
   static const char *const DN[8] = {"...XXXX...", "..XX..XX..", ".XXX..XXX.", "XXX....XXX", "XXXX..XXXX", "XXXXXXXXXX", "..........", "XXXXXXXXXX"};
   const int t[2] = {ZL_VALID(z->netz) ? zm_rnd(z->netz, 1) : -1, ZL_VALID(z->shkia) ? zm_rnd(z->shkia, 2) : -1};
   for (int i = 0; i < 2; i++) {
     const int y = i ? y2 : y1;
-    dv_pix1(ctx, DX(ix), DY(y), i ? DN : UP, 8, C_GOLD);
+    if (!wide) dv_pix1(ctx, DX(ix), DY(y), i ? DN : UP, 8, C_GOLD);
     if (t[i] < 0) snprintf(dvb, sizeof dvb, "--:--");
     else {
       const int mm = (t[i] % 1440 + 1440) % 1440, hh = use24() ? mm / 60 : (mm / 60 % 12 == 0 ? 12 : mm / 60 % 12);
       snprintf(dvb, sizeof dvb, "%02d:%02d", hh, mm % 60);
     }
-    dv_num(ctx, dvb, tx, y, dw, dh, 2, C_TEXT, 0);
+    dv_num(ctx, dvb, wide ? ix : tx, y, dw, dh, 2, C_TEXT, 0);
   }
 }
 // colonne du milieu : pas du jour (4 caracteres au plus : 10000 et plus en "10k") et sommeil d'aujourd'hui + bargraphe
@@ -1816,6 +1820,7 @@ static void __attribute__((noinline)) dv_bigclock(GContext *ctx, bool scene, int
   int nh = (int)(mm - buf);
   if (nh > 2) nh = 2;
   memcpy(hs, buf, nh); hs[nh] = 0;
+  if (nh == 2 && hs[0] == '0') { hs[0] = hs[1]; hs[1] = 0; nh = 1; }   // pas de zero inutile (minuit compris : "0" et non "00")
   mm++;
   const int dw = DX(dwb), dh = DY(dhb), th = dv_th(dh, thb), w = nh * dw + (nh - 1);
   const int x0 = DX(cx) - w / 2, y0 = DY(yb);
@@ -1943,6 +1948,15 @@ static void __attribute__((noinline)) draw_page_data(GContext *ctx) {
 #endif
   dv_rect(ctx, 0, 0, 144, 168, C_BG);
 
+  // true si l'heure affichee (2 chiffres) commence par autre chose que "1" : ce chiffre remplit toute sa
+  // cellule (le "1" est le seul dessine colle a droite) et peut chevaucher le lever/coucher a cote sur cet
+  // ecran. De 1h a 9h (et a minuit) le zero inutile est supprime par dv_bigclock (un seul chiffre) : meme
+  // regle ici, sinon les logos seraient masques inutilement tout le temps avant 10h.
+  char hbuf_[8];
+  fmt_clock(hbuf_, sizeof hbuf_, lt.tm_hour, lt.tm_min);
+  const bool z9 = hbuf_[0] == '0';   // 0h-9h : un seul chiffre affiche
+  const bool wide_hour = !z9 && hbuf_[0] != 0 && hbuf_[1] >= '0' && hbuf_[1] <= '9' && hbuf_[0] != '1';
+
   // ---- horaires : valeurs et prochain horaire
   int m[7], nx = -1;
   const int32_t v[7] = {z->tefila_sel, z->shma_sel, z->misheyakir, z->alot, z->tzeit, z->plag, z->mincha_gedola};
@@ -1959,7 +1973,7 @@ static void __attribute__((noinline)) draw_page_data(GContext *ctx) {
 
   // ---- bande 1 (y 16..42) : lever / coucher | pas + sommeil | prochaine fete
   if (rnd) { dv_mid(ctx, 8, 16, 40); dv_fest(ctx, 93, 16, 41); }   // rondes : pas + sommeil a gauche, l'heure monte au centre, plus de trait de separation
-  else     { dv_sun(ctx, 1, 13, 8, 9, 19, 30); dv_mid(ctx, 52, 16, 38); dv_fest(ctx, 90, 16, 54); dv_rect(ctx, 0, 42, 144, 1, C_RULE); }
+  else     { dv_sun(ctx, 1, 13, 8, 9, 19, 30, wide_hour); dv_mid(ctx, 52, 16, 38); dv_fest(ctx, 90, 16, 54); dv_rect(ctx, 0, 42, 144, 1, C_RULE); }
 
   const bool wok = s_wcode >= 0 && (int)s_g.now - s_wtime < 3 * 3600;
   const char *city = s_city[0] ? s_city : "נתניה";
@@ -1995,7 +2009,7 @@ static void __attribute__((noinline)) draw_page_data(GContext *ctx) {
   } else {
     // ---- montres rondes : zone heure (y 43..71), puis les deux rangees de 7 colonnes au centre du cercle, parasha en bas
     const char *const rf = dvw >= 200 ? FONT_KEY_GOTHIC_14 : FONT_KEY_GOTHIC_09;
-    dv_sun(ctx, 1, 12, 8, 9, 46, 58);   // lever / coucher, a gauche de l'heure (memes chiffres que les horaires)
+    dv_sun(ctx, 1, 12, 8, 9, 46, 58, wide_hour);   // lever / coucher, a gauche de l'heure (memes chiffres que les horaires)
     if (strchr(city, '/')) {   // coordonnees GPS : petits chiffres, latitude puis longitude sur une ligne
       const int w0 = dv_coord(ctx, city, 0, 0, 0, false), w1 = dv_coord(ctx, city, 1, 0, 0, false);
       const int x0 = DX(69) - (w0 + DX(5) + w1) / 2;

@@ -382,10 +382,10 @@ void heb_gematria(int n, char *out, size_t sz) {
 const char *heb_month_text(int year, int month, bool he) {
   static const char *const HE[] = {
     "", "ניסן", "אייר", "סיוון", "תמוז", "אב", "אלול",
-    "תשרי", "חשוון", "כסלו", "טבת", "שבט", "אדר", "אדר ב׳"
+    "תשרי", "חשוון", "כסלו", "טבת", "שבט", "אדר", "אדר ב"
   };
   if (!he) return heb_month_name(year, month);
-  if (month == 12 && heb_is_leap(year)) return "אדר א׳";
+  if (month == 12 && heb_is_leap(year)) return "אדר א";
   if (month < 1 || month > 13) return "";
   return HE[month];
 }
