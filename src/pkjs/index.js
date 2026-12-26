@@ -77,7 +77,7 @@ function recent(key, minutes) {
   try { return Date.now() - parseInt(localStorage.getItem(key), 10) < minutes * 60000; } catch (err) { return false; }
 }
 function stamp(key) { try { localStorage.setItem(key, String(Date.now())); } catch (err) {} }
-function wxNow() { fetchWeather(true); }
+function wxNow() { requestWeather(true); }
 function fetchWeather(force) {
   try { if (!LITE_OPTS.meteo && Pebble.getActiveWatchInfo().platform === 'aplite') return; } catch (err) {}
   if (force !== true && recent('wxt', 60)) return;      // au plus une mise a jour par heure
@@ -103,6 +103,244 @@ function fetchWeather(force) {
   x.send();
 }
 
+// Meteo hybride :
+// - detecte les plugins qui exposent une source weather/location via Pebble.enumeratePlugins();
+// - utilise Pebble.subscribeToSource() en mode GPS pour recevoir temperature, condition, jour/nuit et previsions;
+// - normalise les temperatures en degres Celsius et construit FC sur 21 octets (code, max + 50, min + 50);
+// - utilise le format existant TEMP, WCODE, WDAY et FC, puis passe les donnees par sendToWatch();
+// - repli automatiquement sur fetchWeather()/Open-Meteo si l'API/plugin est absent, si aucun plugin est actif,
+//   si aucune reponse n'arrive sous 5 secondes, ou si une ville GPS/manuelle/choisie remplace la position du telephone.
+function weatherPluginSource() {
+  if (typeof Pebble.subscribeToSource !== 'function' || typeof Pebble.enumeratePlugins !== 'function') return null;
+  try {
+    var catalog = Pebble.enumeratePlugins();
+    var plugins = Array.isArray(catalog) ? catalog : (catalog && (catalog.plugins || catalog.items || catalog.results)) || [];
+    if (!Array.isArray(plugins)) return null;
+    for (var i = 0; i < plugins.length; i++) {
+      var plugin = plugins[i];
+      if (!plugin || plugin.enabled === false || plugin.active === false || plugin.isEnabled === false || plugin.available === false) continue;
+      var sources = Array.isArray(plugin.sources) ? plugin.sources : [];
+      for (var j = 0; j < sources.length; j++) {
+        var source = sources[j];
+        if (!source || source.category !== 'weather') continue;
+        var items = Array.isArray(source.items) ? source.items : [];
+        var servesLocation = source.item === 'location' || items.some(function (item) {
+          return item === 'location' || (item && (item.name === 'location' || item.item === 'location'));
+        });
+        if (!servesLocation) continue;
+        return { properties: source.properties || {} };
+      }
+    }
+  } catch (err) {}
+  return null;
+}
+
+function wxShape(value, shape) {
+  if (!value || typeof value !== 'object') return value;
+  if (shape && value[shape] !== undefined) value = value[shape];
+  else if (value.numericValue !== undefined) value = value.numericValue;
+  else if (value.longText !== undefined) value = value.longText;
+  else if (value.shortText !== undefined) value = value.shortText;
+  else if (value.boolean !== undefined) value = value.boolean;
+  else if (value.timestamp !== undefined) value = value.timestamp;
+  else if (value.value !== undefined) return value;
+  if (value && typeof value === 'object') {
+    if (value.value !== undefined) return value;
+    if (value.text !== undefined) return value.text;
+    if (value.values !== undefined) return value.values;
+  }
+  return value;
+}
+
+function wxNumber(value) {
+  value = wxShape(value);
+  if (Array.isArray(value)) value = value[0];
+  if (value && typeof value === 'object' && value.value !== undefined) value = value.value;
+  var n = typeof value === 'number' ? value : parseFloat(value);
+  return isFinite(n) ? n : null;
+}
+
+function wxCelsius(value) {
+  var raw = value, unit = '';
+  if (raw && typeof raw === 'object') {
+    if (raw.numericValue !== undefined) raw = raw.numericValue;
+    unit = String(raw.unit || '').toLowerCase();
+  }
+  var n = wxNumber(raw);
+  if (n === null) return null;
+  if (unit.indexOf('f') !== -1 || (typeof raw === 'string' && /f\s*$/i.test(raw))) n = (n - 32) * 5 / 9;
+  else if (unit === 'k' || unit.indexOf('kelvin') !== -1) n -= 273.15;
+  return Math.round(n);
+}
+
+function wxCondition(value, day) {
+  value = wxShape(value);
+  if (value && typeof value === 'object' && value.value !== undefined) value = value.value;
+  var numeric = typeof value === 'number' ? value : (typeof value === 'string' && /^\s*\d+\s*$/.test(value) ? parseInt(value, 10) : NaN);
+  if (isFinite(numeric)) {
+    if (numeric >= 0 && numeric <= 99) return numeric;
+    if (numeric >= 200 && numeric < 300) return 95;
+    if (numeric >= 300 && numeric < 600) return 61;
+    if (numeric >= 600 && numeric < 700) return 71;
+    if (numeric >= 700 && numeric < 800) return 45;
+    if (numeric === 800) return 0;
+    if (numeric > 800 && numeric < 900) return 3;
+    return day ? 3 : 1;
+  }
+  var text = String(value || '').toLowerCase().replace(/[_-]+/g, ' ');
+  if (/thunder|storm|lightning/.test(text)) return 95;
+  if (/snow|sleet|ice|blizzard/.test(text)) return 71;
+  if (/rain|drizzle|shower/.test(text)) return /heavy|moderate|downpour|strong/.test(text) ? 65 : 61;
+  if (/fog|mist|haze/.test(text)) return 45;
+  if (/clear|sun|fair/.test(text)) return 0;
+  if (/cloud|overcast/.test(text)) return /partly|mostly/.test(text) ? 2 : 3;
+  return day ? 3 : 1;
+}
+
+function wxSeries(properties, name, shape) {
+  var value = properties[name];
+  if (!value) return null;
+  if (value.series) value = value.series;
+  if (shape && value[shape] && value[shape].values) return value[shape].values;
+  if (value.values) return value.values;
+  return null;
+}
+
+function wxSeriesUnit(properties, name, shape) {
+  var value = properties[name];
+  if (!value) return '';
+  if (value.series) value = value.series;
+  return value[shape] && value[shape].unit ? value[shape].unit : '';
+}
+
+function wxForecast(properties) {
+  var daily = properties.daily || properties.forecast;
+  if (daily && daily.series) daily = daily.series;
+  if (daily && !Array.isArray(daily) && Array.isArray(daily.days)) daily = daily.days;
+  if (daily && !Array.isArray(daily) && Array.isArray(daily.values)) daily = daily.values;
+  var highs = wxSeries(properties, 'daily_high', 'numericValue');
+  var lows = wxSeries(properties, 'daily_low', 'numericValue');
+  var codes = wxSeries(properties, 'daily_condition_code', 'longText') ||
+    wxSeries(properties, 'daily_condition', 'shortText');
+  if (!Array.isArray(daily) && highs && lows) {
+    daily = [];
+    var highUnit = wxSeriesUnit(properties, 'daily_high', 'numericValue');
+    var lowUnit = wxSeriesUnit(properties, 'daily_low', 'numericValue');
+    for (var i = 0; i < Math.min(7, highs.length, lows.length); i++) {
+      daily.push({
+        high: { value: highs[i], unit: highUnit },
+        low: { value: lows[i], unit: lowUnit },
+        code: codes && codes[i]
+      });
+    }
+  }
+  if (!Array.isArray(daily) || daily.length < 7) return null;
+  var result = [];
+  for (var j = 0; j < 7; j++) {
+    var item = daily[j] || {};
+    var high = wxCelsius(item.high !== undefined ? item.high : (item.max !== undefined ? item.max :
+      (item.temperature_2m_max !== undefined ? item.temperature_2m_max :
+        (item.temperatureMax !== undefined ? item.temperatureMax : item.maxTemp))));
+    var low = wxCelsius(item.low !== undefined ? item.low : (item.min !== undefined ? item.min :
+      (item.temperature_2m_min !== undefined ? item.temperature_2m_min :
+        (item.temperatureMin !== undefined ? item.temperatureMin : item.minTemp))));
+    var code = item.code !== undefined ? item.code :
+      (item.weathercode !== undefined ? item.weathercode :
+        (item.condition_code !== undefined ? item.condition_code :
+          (item.condition !== undefined ? item.condition : (codes && codes[j]))));
+    if (high === null || low === null || code === undefined || code === null) return null;
+    result.push(wxCondition(code, true), high + 50, low + 50);
+  }
+  return result;
+}
+
+function wxFromPlugin(data) {
+  var envelope = data && (data.envelope || data.data || data);
+  var instances = envelope && envelope.instances;
+  if (!Array.isArray(instances) || !instances.length) return null;
+  var instance = instances[0];
+  for (var i = 0; i < instances.length; i++) {
+    var p = instances[i].properties || {};
+    var current = wxShape(p.current);
+    var name = String(wxShape(p.name) || '').toLowerCase();
+    if (current === true || current === 1 || /current|gps|location/.test(name)) { instance = instances[i]; break; }
+  }
+  var properties = instance.properties || {};
+  var condition = properties.condition_code !== undefined ? properties.condition_code : properties.condition;
+  var rawDay = wxShape(properties.isDay !== undefined ? properties.isDay : properties.is_day);
+  if (rawDay && typeof rawDay === 'object' && rawDay.value !== undefined) rawDay = rawDay.value;
+  var day;
+  if (rawDay === undefined || rawDay === null) {
+    var sunrise = wxTimestamp(properties.sunrise), sunset = wxTimestamp(properties.sunset), now = Date.now();
+    day = sunrise !== null && sunset !== null ? now >= sunrise && now < sunset : true;
+  } else {
+    day = rawDay === true || rawDay === 1 || String(rawDay).toLowerCase() === 'true' || String(rawDay) === '1';
+  }
+  var temperature = wxCelsius(properties.temperature);
+  if (temperature === null || condition === undefined || condition === null) return null;
+  var weather = { TEMP: temperature, WCODE: wxCondition(condition, day), WDAY: day ? 1 : 0 };
+  var forecast = wxForecast(properties);
+  if (forecast) weather.FC = forecast;
+  return weather;
+}
+
+function wxTimestamp(value) {
+  value = wxShape(value);
+  if (value && typeof value === 'object' && value.value !== undefined) value = value.value;
+  if (typeof value === 'string' && isNaN(Number(value))) {
+    var parsed = Date.parse(value);
+    return isNaN(parsed) ? null : parsed;
+  }
+  var n = Number(value);
+  if (!isFinite(n)) return null;
+  return n < 100000000000 ? n * 1000 : n;
+}
+
+function requestWeather(force) {
+  try { if (!LITE_OPTS.meteo && Pebble.getActiveWatchInfo().platform === 'aplite') return; } catch (err) {}
+  if (force !== true && recent('wxt', 60)) return;
+  var source = weatherPluginSource();
+  if (!source) { fetchWeather(force); return; }
+  // Les sources météo du téléphone suivent sa position GPS, pas la ville choisie dans les réglages.
+  if (localStorage.getItem('mode') !== 'gps') { fetchWeather(force); return; }
+  var properties = ['temperature', 'condition', 'isDay', 'forecast', 'daily'];
+  Object.keys(source.properties).forEach(function (name) {
+    if (properties.indexOf(name) === -1) properties.push(name);
+  });
+  var settled = false, subscription = null;
+  var timeout = setTimeout(fallback, 5000);
+  function unsubscribe() {
+    if (subscription && typeof subscription.unsubscribe === 'function') subscription.unsubscribe();
+  }
+  function fallback() {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timeout);
+    unsubscribe();
+    fetchWeather(true);
+  }
+  function onData(data) {
+    if (settled) return;
+    var weather = wxFromPlugin(data);
+    if (!weather) return;
+    settled = true;
+    clearTimeout(timeout);
+    unsubscribe();
+    stamp('wxt');
+    try { localStorage.setItem('wxv', JSON.stringify([weather, Date.now()])); } catch (err) {}
+    sendToWatch(weather);
+  }
+  try {
+    subscription = Pebble.subscribeToSource({
+      category: 'weather',
+      item: 'location',
+      properties: properties,
+      onData: onData,
+      onError: fallback
+    });
+    if (settled) unsubscribe();
+  } catch (err) { fallback(); }
+}
 
 function pushGps(force) {
   if (force !== true && recent('gpst', 60)) return;     // position : au plus une fois par heure
@@ -133,8 +371,8 @@ Pebble.addEventListener('ready', function () {
     var cw = JSON.parse(localStorage.getItem('wxv'));
     if (cw && Date.now() - cw[1] < 3 * 3600000 && (LITE_OPTS.meteo || Pebble.getActiveWatchInfo().platform !== 'aplite')) sendToWatch(cw[0]);
   } catch (err) {}
-  fetchWeather();
-  setInterval(function () { fetchWeather(); }, 60 * 60 * 1000);
+  requestWeather();
+  setInterval(function () { requestWeather(); }, 60 * 60 * 1000);
 });
 
 // ---- Page de reglages : anglais ou hebreu selon la langue du telephone.
